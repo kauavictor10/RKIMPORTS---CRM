@@ -2,7 +2,8 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm';
 import { Chart, registerables } from 'https://cdn.jsdelivr.net/npm/chart.js@4.4.1/+esm';
 import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config.js';
-import { viewStoreAdmin, openListingDialog } from './store-admin.js?v=2';
+import { viewStoreAdmin, openListingDialog } from './store-admin.js';
+import { viewFinRecords, FIN_STATUS } from './financeiro.js?v=1';
 
 Chart.register(...registerables);
 
@@ -77,6 +78,8 @@ const formData = (form) => Object.fromEntries(new FormData(form).entries());
 
 // Ferramentas compartilhadas com a seção Loja Virtual (store-admin.js).
 const storeCtx = () => ({ sb, q, toast, fail, dialog, esc, brl, toNum, $, $$, formData, fmtDateTime, route });
+// Ferramentas para a seção Movimentações financeiras (financeiro.js).
+const finCtx = () => ({ sb, q, toast, fail, dialog, esc, brl, toNum, $, $$, fmtDate, fmtDateTime, isoDate, ownerName, owners: state.owners, me: state.me });
 
 // ---------------------------------------------------------------------
 // Rótulos
@@ -108,6 +111,11 @@ const OPERATION = {
   store_categories_delete: 'Loja: categoria excluída', store_banners_insert: 'Loja: banner criado', store_banners_update: 'Loja: banner editado',
   store_banners_delete: 'Loja: banner excluído', store_testimonials_insert: 'Loja: feedback criado', store_testimonials_update: 'Loja: feedback editado',
   store_testimonials_delete: 'Loja: feedback excluído',
+  fin_records_insert: 'Movimentação financeira registrada', fin_records_update: 'Movimentação financeira editada', fin_records_delete: 'Movimentação financeira excluída',
+  fin_record_lines_insert: 'Movimentação: origem/destino adicionado', fin_record_lines_update: 'Movimentação: origem/destino editado', fin_record_lines_delete: 'Movimentação: origem/destino removido',
+  fin_returns_insert: 'Movimentação: devolução prevista', fin_returns_update: 'Movimentação: devolução editada', fin_returns_delete: 'Movimentação: devolução removida',
+  fin_return_payments_insert: 'Movimentação: valor devolvido', fin_return_payments_update: 'Movimentação: valor devolvido editado', fin_return_payments_delete: 'Movimentação: valor devolvido excluído',
+  fin_attachments_insert: 'Movimentação: comprovante anexado', fin_attachments_delete: 'Movimentação: comprovante excluído',
 };
 const opLabel = (op) => OPERATION[op] || (op?.startsWith('imei_status_') ? `IMEI → ${UNIT_STATUS[op.slice(12)] || op.slice(12)}` : op);
 const options = (map, selected) => Object.entries(map).map(([v, l]) => `<option value="${esc(v)}" ${v === selected ? 'selected' : ''}>${esc(l)}</option>`).join('');
@@ -287,6 +295,7 @@ const ROUTES = {
   vendas: ['Vendas', viewSales],
   estoque: ['Estoque', viewStock],
   despesas: ['Despesas', viewExpenses],
+  financeiro: ['Movimentações', (el) => viewFinRecords(el, finCtx())],
   clientes: ['Clientes', viewCustomers],
   loja: ['Loja Virtual', (el) => viewStoreAdmin(el, storeCtx())],
   auditoria: ['Auditoria', viewAudit],
@@ -298,6 +307,7 @@ const ICON_PATHS = {
   'nova-venda': '<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>',
   vendas: '<path d="M4 3h16v18l-3-2-3 2-2-2-2 2-3-2-3 2z"/><path d="M8 8h8M8 12h8M8 16h5"/>',
   estoque: '<path d="M21 8 12 3 3 8v8l9 5 9-5z"/><path d="m3 8 9 5 9-5M12 13v8"/>',
+  financeiro: '<path d="M7 4 3 8l4 4"/><path d="M3 8h13a4 4 0 0 1 4 4"/><path d="m17 20 4-4-4-4"/><path d="M21 16H8a4 4 0 0 1-4-4"/>',
   despesas: '<rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M16 15h2"/>',
   clientes: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M21.5 20a6.5 6.5 0 0 0-4-6"/>',
   auditoria: '<path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6z"/><path d="m9 12 2 2 4-4"/>',
@@ -393,7 +403,8 @@ async function route() {
 let refreshTimer;
 function subscribeRealtime() {
   const ch = sb.channel('rk-db-changes');
-  for (const table of ['sales', 'sale_items', 'products', 'product_units', 'stock_movements', 'expenses', 'monthly_goals', 'store_listings', 'store_requests']) {
+  for (const table of ['sales', 'sale_items', 'products', 'product_units', 'stock_movements', 'expenses', 'monthly_goals', 'store_listings', 'store_requests',
+    'fin_records', 'fin_record_lines', 'fin_returns', 'fin_return_payments', 'fin_attachments']) {
     ch.on('postgres_changes', { event: '*', schema: 'public', table }, () => {
       clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => state.view?.refresh?.().catch(fail), 700);
@@ -1843,7 +1854,7 @@ async function viewCustomers(el) {
 // Auditoria
 // ---------------------------------------------------------------------
 async function viewAudit(el) {
-  const TABLES = { '': 'Tudo', sales: 'Vendas', sale_items: 'Itens de venda', products: 'Produtos', product_units: 'IMEIs', stock_movements: 'Movimentações', expenses: 'Despesas', customers: 'Clientes', monthly_goals: 'Metas' };
+  const TABLES = { '': 'Tudo', sales: 'Vendas', sale_items: 'Itens de venda', products: 'Produtos', product_units: 'IMEIs', stock_movements: 'Movimentações', expenses: 'Despesas', customers: 'Clientes', monthly_goals: 'Metas', fin_records: 'Mov. financeiras', fin_returns: 'Devoluções previstas', fin_return_payments: 'Valores devolvidos', fin_attachments: 'Comprovantes' };
   let table = '';
   el.innerHTML = `
     <h1>Auditoria</h1>
@@ -1890,6 +1901,11 @@ function auditDetail(a) {
     case 'stock_movements': return `${r.quantity > 0 ? '+' : ''}${r.quantity} ${r.notes ? '· ' + r.notes : ''}`;
     case 'expenses': return `${r.description} · ${brl(r.amount)}`;
     case 'customers': return r.name;
+    case 'fin_records': return `${r.title} · ${FIN_STATUS[r.status] || r.status}${r.total_amount != null ? ' · ' + brl(r.total_amount) : ''}`;
+    case 'fin_record_lines': return `${r.kind === 'origem' ? 'Origem' : 'Destino'}: ${r.description || ''} · ${brl(r.amount)}`;
+    case 'fin_returns': return `Devolução prevista · ${brl(r.amount_due)}${r.description ? ' · ' + r.description : ''}`;
+    case 'fin_return_payments': return `Valor devolvido · ${brl(r.amount)}`;
+    case 'fin_attachments': return r.file_name;
     case 'monthly_goals': return `${monthLabel(String(r.month).slice(0, 7))} · ${r.sales_target ?? '—'} vendas · ${r.revenue_target != null ? brl(r.revenue_target) : '—'}`;
     default: return '';
   }
