@@ -104,6 +104,7 @@ const OPERATION = {
   estoque_estorno_venda: 'Estoque: estorno de venda', estoque_ajuste: 'Estoque: ajuste', estoque_perda: 'Estoque: perda',
   despesa_registrada: 'Despesa registrada', despesa_editada: 'Despesa editada', despesa_cancelada: 'Despesa cancelada',
   despesa_excluida: 'Despesa excluída',
+  sale_trade_ins_insert: 'Aparelho recebido na troca', sale_trade_ins_update: 'Troca desfeita',
   cliente_cadastrado: 'Cliente cadastrado', cliente_editado: 'Cliente editado', cliente_excluido: 'Cliente excluído',
   monthly_goals_insert: 'Meta do mês cadastrada', monthly_goals_update: 'Meta do mês editada',
   store_listings_insert: 'Loja: anúncio criado', store_listings_update: 'Loja: anúncio editado', store_listings_delete: 'Loja: anúncio excluído',
@@ -1009,6 +1010,7 @@ async function viewNewSale(el) {
   let products = [];
   let units = [];
   let items = [];
+  const trades = []; // aparelhos recebidos do cliente como parte do pagamento
 
   async function loadCatalog() {
     [products, units] = await Promise.all([
@@ -1053,7 +1055,15 @@ async function viewNewSale(el) {
         </div>
 
         <div class="card">
-          <p class="section-title">3 · Ajustes e observações</p>
+          <div class="row" style="margin-bottom:12px">
+            <p class="section-title" style="margin:0">3 · Aparelho na troca</p><span class="spacer"></span>
+            <button type="button" id="add-trade">+ Aparelho na troca</button>
+          </div>
+          <div id="trades"></div>
+        </div>
+
+        <div class="card">
+          <p class="section-title">4 · Ajustes e observações</p>
           <div class="form">
             <label>Desconto geral (R$)<input name="discount" inputmode="decimal" value="0"></label>
             <label>Taxa da maquininha (R$)<input name="fee" inputmode="decimal" value="0"></label>
@@ -1071,6 +1081,31 @@ async function viewNewSale(el) {
     </form>`;
 
   const form = $('#sale-form', el);
+
+  const TRADE_CONDITION = { seminovo: 'Seminovo', usado: 'Usado', novo: 'Novo' };
+  const newTrade = () => ({ model: '', storage: '', color: '', condition: 'seminovo', battery_health: '', imei: '', value: '', price: '', notes: '' });
+  const tradeSum = () => trades.reduce((a, t) => a + toNum(t.value), 0);
+  const tradeName = (t) => [t.model, t.storage, t.color].map((v) => v.trim()).filter(Boolean).join(' ');
+
+  function renderTrades() {
+    $('#trades', el).innerHTML = trades.map((t, i) => `
+      <div class="trade-row" data-t="${i}">
+        <div class="row"><b>Aparelho ${i + 1}</b><span class="spacer"></span>
+          <button type="button" class="small danger" data-remove-trade="${i}">Remover</button></div>
+        <div class="form">
+          <label>Modelo<input data-tk="model" value="${esc(t.model)}" placeholder="Ex.: iPhone 14"></label>
+          <label>Aceito por (R$)<input data-tk="value" inputmode="decimal" value="${esc(t.value)}" placeholder="Ex.: 1800"></label>
+          <label>Armazenamento<input data-tk="storage" value="${esc(t.storage)}" placeholder="Ex.: 128GB"></label>
+          <label>Cor<input data-tk="color" value="${esc(t.color)}" placeholder="Ex.: Branco"></label>
+          <label>Bateria (%)<input data-tk="battery_health" type="number" min="0" max="100" value="${esc(t.battery_health)}"></label>
+          <label>Condição<select data-tk="condition">${options(TRADE_CONDITION, t.condition)}</select></label>
+          <label>IMEI (opcional)<input data-tk="imei" inputmode="numeric" value="${esc(t.imei)}" placeholder="15 dígitos"></label>
+          <label>Vender por (R$)<input data-tk="price" inputmode="decimal" value="${esc(t.price)}" placeholder="Opcional"></label>
+          <label class="wide">Observações do aparelho<input data-tk="notes" value="${esc(t.notes)}" placeholder="Ex.: marcas de uso, peças trocadas…"></label>
+        </div>
+      </div>`).join('') || '<p class="muted" style="margin:0">O cliente deu um aparelho como parte do pagamento? Adicione aqui. Ele entra no estoque e o valor é abatido do que o cliente paga.</p>';
+    renderTotals();
+  }
 
   function itemCalc(it) {
     const gross = toNum(it.quantity) * toNum(it.unit_price);
@@ -1109,6 +1144,8 @@ async function viewNewSale(el) {
     const total = sums.gross - sums.itemsDisc - disc;
     const gp = total - sums.cost;
     const count = items.filter((i) => i.product_id).length;
+    const trade = tradeSum();
+    const rest = total - trade;
     $('#totals', el).innerHTML = `
       <span class="muted">Itens</span><span class="right">${count}</span>
       <span class="muted">Subtotal</span><span class="right">${brl(sums.gross)}</span>
@@ -1116,6 +1153,10 @@ async function viewNewSale(el) {
       <span class="muted">Desconto geral</span><span class="right">− ${brl(disc)}</span>
       <span class="sep"></span>
       <span class="big">Total</span><span class="right big">${brl(total)}</span>
+      ${trades.length ? `
+      <span class="muted">Aparelho na troca</span><span class="right">− ${brl(trade)}</span>
+      <span><b>Cliente paga</b><br><span class="muted" style="font-size:12px">${esc(PAYMENT[form.payment_method.value])}</span></span>
+      <span class="right big ${rest < 0 ? 'neg' : ''}">${brl(rest)}</span>` : ''}
       <span class="sep"></span>
       <span class="muted">Custo dos produtos</span><span class="right">${brl(sums.cost)}</span>
       <span class="muted">Lucro bruto</span><span class="right ${signClass(gp)}">${brl(gp)}</span>
@@ -1126,6 +1167,7 @@ async function viewNewSale(el) {
   }
 
   el.addEventListener('change', (ev) => {
+    if (ev.target.name === 'payment_method') return renderTotals();
     const tr = ev.target.closest('tr[data-i]');
     const k = ev.target.dataset.k;
     if (!tr || !k) return;
@@ -1144,6 +1186,12 @@ async function viewNewSale(el) {
 
   el.addEventListener('input', (ev) => {
     if (ev.target.name === 'discount' || ev.target.name === 'fee') return renderTotals();
+    const tk = ev.target.dataset.tk;
+    if (tk) {
+      trades[Number(ev.target.closest('[data-t]').dataset.t)][tk] = ev.target.value;
+      if (tk === 'value') renderTotals();
+      return;
+    }
     const tr = ev.target.closest('tr[data-i]');
     const k = ev.target.dataset.k;
     if (!tr || !k || k === 'product_id' || k === 'unit_id') return;
@@ -1166,6 +1214,17 @@ async function viewNewSale(el) {
     }
   });
   $('#add-item', el).addEventListener('click', () => { items.push(newItem()); renderItems(); });
+  $('#add-trade', el).addEventListener('click', () => {
+    trades.push(newTrade());
+    renderTrades();
+    $(`[data-t="${trades.length - 1}"] [data-tk=model]`, el).focus();
+  });
+  $('#trades', el).addEventListener('click', (ev) => {
+    const i = ev.target.dataset?.removeTrade;
+    if (i === undefined) return;
+    trades.splice(Number(i), 1);
+    renderTrades();
+  });
 
   $('#imei-quick', el).addEventListener('keydown', (ev) => {
     if (ev.key !== 'Enter') return;
@@ -1189,16 +1248,31 @@ async function viewNewSale(el) {
     for (const it of valid) {
       if (product(it.product_id)?.control === 'imei' && !it.unit_id) return toast(`Selecione o IMEI de "${product(it.product_id).name}".`, true);
     }
+    for (const t of trades) {
+      if (!t.model.trim()) return toast('Informe o modelo do aparelho recebido na troca.', true);
+      if (toNum(t.value) <= 0) return toast(`Informe por quanto o ${t.model.trim()} foi aceito na troca.`, true);
+      const imei = t.imei.replace(/\D/g, '');
+      if (t.imei.trim() && imei.length !== 15) return toast(`O IMEI do ${t.model.trim()} precisa ter 15 dígitos.`, true);
+    }
+    const saleTotal = valid.reduce((a, it) => a + itemCalc(it).total, 0) - toNum(form.discount.value);
+    if (trades.length && tradeSum() - saleTotal > 0.004) return toast('O valor da troca é maior que o total da venda.', true);
     const f = formData(form);
     const btn = $('#save-sale', el);
     btn.disabled = true;
     try {
-      const saleId = await q(sb.rpc('create_sale', {
+      const saleId = await q(sb.rpc(trades.length ? 'create_sale_trade_in' : 'create_sale', {
         p_sale: { ...f, sold_at: new Date(f.sold_at).toISOString() },
         p_items: valid.map((it) => ({
           product_id: it.product_id, unit_id: it.unit_id || null, quantity: toNum(it.quantity) || 1,
           unit_price: toNum(it.unit_price), unit_cost: toNum(it.unit_cost), discount: toNum(it.discount),
         })),
+        ...(trades.length ? {
+          p_trade_ins: trades.map((t) => ({
+            name: tradeName(t), model: t.model.trim(), storage: t.storage.trim(), color: t.color.trim(), condition: t.condition,
+            battery_health: t.battery_health, imei: t.imei.replace(/\D/g, ''), value: toNum(t.value),
+            price: toNum(t.price) || null, notes: t.notes.trim(),
+          })),
+        } : {}),
       }));
       const sale = await q(sb.from('sales').select('number').eq('id', saleId).single());
       toast(`Venda #${sale.number} registrada.`);
@@ -1210,6 +1284,7 @@ async function viewNewSale(el) {
     }
   });
 
+  renderTrades();
   renderItems();
   // Sem refresh automático aqui para não apagar a venda em digitação.
   return null;
@@ -1260,11 +1335,13 @@ async function viewSales(el) {
 }
 
 async function openSale(id, onChange) {
-  const [sale, items, history] = await Promise.all([
+  const [sale, items, history, tradeIns] = await Promise.all([
     q(sb.from('v_sales').select('*').eq('id', id).single()),
     q(sb.from('sale_items').select('*, products(name, control), product_units!sale_items_unit_id_fkey(imei)').eq('sale_id', id).order('created_at')),
     q(sb.from('v_audit_log').select('happened_at, actor_name, operation, changed_fields, record_id').eq('table_name', 'sales').eq('record_id', id).order('happened_at')),
+    q(sb.from('sale_trade_ins').select('*').eq('sale_id', id).order('created_at')),
   ]);
+  const tradeTotal = tradeIns.reduce((a, t) => a + Number(t.value), 0);
   const locked = sale.status === 'cancelada';
   const d = dialog(`
     <div class="row"><h2 style="margin:0">Venda #${sale.number}</h2>
@@ -1301,8 +1378,13 @@ async function openSale(id, onChange) {
         </tr>`;
       }).join('')}</tbody>
     </table></div>
+    ${tradeIns.length ? `
+    <h2 style="margin-top:16px">Aparelho na troca</h2>
+    <ul>${tradeIns.map((t) => `<li><b>${esc(t.description)}</b> aceito por <b>${brl(t.value)}</b>${t.battery_health != null ? ` · bateria ${t.battery_health}%` : ''}${t.notes ? ` · ${esc(t.notes)}` : ''}${t.canceled ? ' <span class="chip bad">devolvido ao cliente</span>' : ''}</li>`).join('')}</ul>` : ''}
     <div class="totals" style="margin-top:12px">
       <span>Total</span><span class="right"><b>${brl(sale.total)}</b></span>
+      ${tradeIns.length ? `<span>Aparelho na troca</span><span class="right">− ${brl(tradeTotal)}</span>
+      <span>Cliente paga (${esc(PAYMENT[sale.payment_method] || sale.payment_method)})</span><span class="right"><b>${brl(Number(sale.total) - tradeTotal)}</b></span>` : ''}
       <span>Custo</span><span class="right">${brl(sale.cost_total)}</span>
       <span>Lucro bruto</span><span class="right">${brl(sale.gross_profit)}</span>
       <span>Lucro (após taxa)</span><span class="right ${signClass(sale.net_profit)}">${brl(sale.net_profit)}</span>
@@ -1854,7 +1936,7 @@ async function viewCustomers(el) {
 // Auditoria
 // ---------------------------------------------------------------------
 async function viewAudit(el) {
-  const TABLES = { '': 'Tudo', sales: 'Vendas', sale_items: 'Itens de venda', products: 'Produtos', product_units: 'IMEIs', stock_movements: 'Movimentações', expenses: 'Despesas', customers: 'Clientes', monthly_goals: 'Metas', fin_records: 'Mov. financeiras', fin_returns: 'Devoluções previstas', fin_return_payments: 'Valores devolvidos', fin_attachments: 'Comprovantes' };
+  const TABLES = { '': 'Tudo', sales: 'Vendas', sale_items: 'Itens de venda', sale_trade_ins: 'Trocas', products: 'Produtos', product_units: 'IMEIs', stock_movements: 'Movimentações', expenses: 'Despesas', customers: 'Clientes', monthly_goals: 'Metas', fin_records: 'Mov. financeiras', fin_returns: 'Devoluções previstas', fin_return_payments: 'Valores devolvidos', fin_attachments: 'Comprovantes' };
   let table = '';
   el.innerHTML = `
     <h1>Auditoria</h1>
@@ -1895,6 +1977,7 @@ function auditDetail(a) {
   const r = a.new_data || a.old_data || {};
   switch (a.table_name) {
     case 'sales': return `Venda #${r.number}`;
+    case 'sale_trade_ins': return `Troca: ${r.description} por ${brl(r.value)}`;
     case 'sale_items': return `Item: ${r.quantity}× ${brl(r.unit_price)}`;
     case 'products': return r.name;
     case 'product_units': return `IMEI ${r.imei}`;

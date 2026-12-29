@@ -452,6 +452,9 @@ dialog::backdrop { background: var(--backdrop); backdrop-filter: blur(6px); }
 .toast.error { background: var(--err-bg); color: var(--err-fg); border: 1px solid var(--err-border); }
 
 .items-table input { width: 100%; }
+.trade-row { padding: 14px 0; border-top: 1px solid var(--border); }
+.trade-row:first-child { padding-top: 0; border-top: 0; }
+.trade-row .form { margin-top: 10px; }
 .items-table td { padding: 6px; }
 .totals { display: grid; grid-template-columns: auto auto; gap: 6px 20px; justify-content: end; font-variant-numeric: tabular-nums; }
 .totals .big { font-size: 20px; font-weight: 700; letter-spacing: -.02em; }
